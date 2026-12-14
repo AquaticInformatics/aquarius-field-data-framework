@@ -1,0 +1,150 @@
+name: Build and release
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set version
+        run: |
+          $version = "0.0.0-ci.$env:GITHUB_RUN_NUMBER"
+          $assemblyVersion = '0.0.0.0'
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -cnotmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
+              throw 'Release tags must have the form vMAJOR.MINOR.PATCH.'
+            }
+            git merge-base --is-ancestor HEAD origin/master
+            if ($LASTEXITCODE -ne 0) { throw 'Release tags must point to a commit on master.' }
+            $version = $env:GITHUB_REF_NAME.Substring(1)
+            $assemblyVersion = "$version.0"
+          }
+          "PACKAGE_VERSION=$version" >> $env:GITHUB_ENV
+          Get-ChildItem src -Recurse -Filter AssemblyInfo.cs |
+            Where-Object { $_.FullName -notmatch '\\(bin|obj|packages)\\' } |
+            ForEach-Object {
+              $content = [IO.File]::ReadAllText($_.FullName)
+              $content = $content -replace '(?m)^(\[assembly:\s*Assembly(?:File)?Version\(")[^"]*("\)\])', "`${1}$assemblyVersion`${2}"
+              $content = $content -replace '(?m)^(\[assembly:\s*AssemblyInformationalVersion\(")[^"]*("\)\])', "`${1}$version`${2}"
+              [IO.File]::WriteAllText($_.FullName, $content, [Text.UTF8Encoding]::new($true))
+            }
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - uses: microsoft/setup-msbuild@v2
+        with:
+          vs-version: '[18.0,19.0)'
+
+      - uses: NuGet/setup-nuget@v2
+
+      - name: Restore
+        run: msbuild src\FieldDataFramework.sln -t:Restore -p:RestorePackagesConfig=true -p:Configuration=Release
+
+      - name: Build
+        run: msbuild src\FieldDataFramework.sln -m -p:Configuration=Release
+
+      - name: Install test runner
+        run: nuget install NUnit.ConsoleRunner -Version 3.21.1 -OutputDirectory "$env:RUNNER_TEMP\test-tools" -NonInteractive
+
+      - name: Test
+        run: >-
+          & "$env:RUNNER_TEMP\test-tools\NUnit.ConsoleRunner.3.21.1\tools\nunit3-console.exe"
+          src\FieldDataPluginFramework.Serialization.UnitTests\bin\Release\FieldDataPluginFramework.Serialization.UnitTests.dll
+          --work="$env:RUNNER_TEMP\TestResults"
+
+      - name: Pack NuGet package
+        run: nuget pack src\Aquarius.FieldDataFramework.nuspec -Version $env:PACKAGE_VERSION -OutputDirectory artifacts -NonInteractive
+
+      - name: Stage release assets
+        run: |
+          $archives = @{
+            'FieldDataPluginFramework.zip' = 'src\Library\*'
+            'PluginPackager-net10.zip' = 'src\PluginPackager\bin\Release\net10.0\*'
+            'PluginTester-net10.zip' = 'src\PluginTester\bin\Release\net10.0\*'
+            'FieldVisitHotFolderService.zip' = 'src\FieldVisitHotFolderService\bin\Release\*'
+          }
+          foreach ($archive in $archives.GetEnumerator()) {
+            Compress-Archive -Path $archive.Value -DestinationPath "artifacts\$($archive.Key)"
+          }
+          $files = @(
+            'src\PluginPackager\bin\Release\net472\PluginPackager.exe'
+            'src\PluginTester\bin\Release\net472\PluginTester.exe'
+            'src\JsonFieldData\deploy\Release\JsonFieldData.plugin'
+            'src\JsonFieldData\deploy\Release\JsonFieldData-net10.plugin'
+            'src\MultiFile\deploy\Release\MultiFile.plugin'
+            'src\MultiFile\deploy\Release\MultiFile-net10.plugin'
+            'src\MultiFile.Configurator\bin\Release\MultiFile.Configurator.exe'
+          )
+          Copy-Item -Path $files -Destination artifacts
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: artifacts\*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-2025
+    environment: nuget
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: artifacts
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: NuGet login (trusted publishing)
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER || 'OpenSourceAquatics' }}
+
+      - name: Publish NuGet package
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          $packages = @(Get-ChildItem artifacts\*.nupkg)
+          if ($packages.Count -ne 1) { throw 'Expected one Field Data Framework NuGet package.' }
+          dotnet nuget push $packages[0].FullName --api-key $env:NUGET_API_KEY --skip-duplicate --source https://api.nuget.org/v3/index.json
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = Get-ChildItem artifacts -File
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          gh release create $env:GITHUB_REF_NAME $assets.FullName --repo $env:GITHUB_REPOSITORY --verify-tag --title "AQUARIUS Field Data Framework $version" --generate-notes

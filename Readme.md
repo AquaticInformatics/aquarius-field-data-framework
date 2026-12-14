@@ -1,6 +1,6 @@
 # AQUARIUS Time-Series Field Data Framework
 
-[![Build status](https://ci.appveyor.com/api/projects/status/eyoi121elrhtynw3/branch/master?svg=true)](https://ci.appveyor.com/project/SystemsAdministrator/aquarius-field-data-framework/branch/master)
+[![Build status](https://github.com/AquaticInformatics/aquarius-field-data-framework/actions/workflows/build.yml/badge.svg?branch=master)](https://github.com/AquaticInformatics/aquarius-field-data-framework/actions/workflows/build.yml)
 
 The Field Data Framework for AQUARIUS Time-Series provides an SDK which can be used to develop custom field visit file parsers to work with AQUARIUS Time-Series 2017.4-and-higher.
 
