@@ -10,16 +10,19 @@ publishing. These builds produce `0.0.0-ci.<run-number>` packages and the releas
 assets as workflow artifacts.
 
 To release, push an unused `vMAJOR.MINOR.PATCH` tag on a commit already merged
-to `master`, for example:
+to upstream `master`. Here, `origin` is your personal fork and `upstream` is
+`https://github.com/AquaticInformatics/aquarius-field-data-framework.git`. For example:
 
 ```powershell
+git fetch upstream master
 git tag v26.3.4 <commit-sha>
-git push origin v26.3.4
+git push upstream v26.3.4
 ```
 
 The tag is the only release version source. For a new quarter, choose a tag such
 as `v26.4.0`, followed next quarter by `v27.1.0`. No version file or bump job is
-needed. Each tag builds and tests before publishing.
+needed. Each tag builds and tests before publishing. Release tags must be pushed
+to `upstream`, not your fork.
 
 Before the first release, configure a NuGet trusted publishing policy for owner
 `AquaticInformatics`, repository `aquarius-field-data-framework`, workflow filename
@@ -44,8 +47,9 @@ retry the same version rather than moving the tag.
 
 We actively welcome your pull requests.
 
-1. Fork the repo and create your branch from `master`.
-2. Raise a pull request
+1. Fork the repo, with your fork as `origin` and the official repository as `upstream`.
+2. Create your branch from `upstream/master` and push it to `origin`.
+3. Raise a pull request from your fork to upstream `master`.
 
 ## License
 
